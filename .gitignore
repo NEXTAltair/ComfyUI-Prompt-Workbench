@@ -25,6 +25,8 @@ user_data/
 !/tests/test_translation_languages.py
 !/tests/tagdb_tokens.test.mjs
 !/tests/test_tagdb.py
+!/tests/structured_prompt.test.js
+!/tests/test_nodes.py
 /DESIGN.md
 /PRODUCT.md
 /SOURCE_AUDIT.md
