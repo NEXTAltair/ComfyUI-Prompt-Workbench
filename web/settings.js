@@ -3,8 +3,8 @@ import { sanitizeCategoryColors } from "./category_colors.js";
 
 export const DEFAULT_CATALOG_NAME = "tag_catalog";
 export const FAVORITES_SCHEMA = "prompt-workbench/favorites";
-export const SUPPORTED_OUTPUT_LANGUAGES = Object.freeze(["en", "ja", "zh-CN", "zh-TW"]);
-export const SUPPORTED_LOCAL_LANGUAGES = Object.freeze(["en", "ja", "zh-CN", "zh-TW"]);
+export const SUPPORTED_OUTPUT_LANGUAGES = Object.freeze(["en", "ja", "zh-CN", "zh-TW", "ko"]);
+export const SUPPORTED_LOCAL_LANGUAGES = Object.freeze(["ja", "en", "zh-CN", "zh-TW", "ko"]);
 
 export function normalizeTranslationLanguage(value) {
   const language = String(value || "").trim().toLocaleLowerCase();
@@ -12,6 +12,7 @@ export function normalizeTranslationLanguage(value) {
   if (language === "zh-tw" || language === "zh-hant") return "zh-TW";
   if (language === "en") return "en";
   if (language === "ja") return "ja";
+  if (language === "ko") return "ko";
   return "";
 }
 
