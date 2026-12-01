@@ -17,7 +17,8 @@ test("Chinese translation language settings use canonical variant codes", () => 
   const traditional = sanitizeSettings({ outputLanguage: "zh-TW", localLanguage: "zh-TW" });
   assert.equal(traditional.outputLanguage, "zh-TW");
   assert.equal(traditional.localLanguage, "zh-TW");
-  assert.equal(sanitizeSettings({ outputLanguage: "ko" }).outputLanguage, "en");
+  assert.equal(sanitizeSettings({ outputLanguage: "ko" }).outputLanguage, "ko");
+  assert.equal(sanitizeSettings({ outputLanguage: "fr" }).outputLanguage, "en");
 });
 
 test("Chinese translations preserve their exact target variant in prompt output", () => {

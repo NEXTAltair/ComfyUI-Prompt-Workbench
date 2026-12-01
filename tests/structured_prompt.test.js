@@ -688,7 +688,7 @@ test("Issue #3 & #6: multilingual settings, language detection, section category
 
   // Issue #3: multilingual outputLanguage & localLanguage
   const zhSettings = sanitizeSettings({ outputLanguage: "zh", localLanguage: "ja" });
-  assert.equal(zhSettings.outputLanguage, "zh");
+  assert.equal(zhSettings.outputLanguage, "zh-CN");
   assert.equal(zhSettings.localLanguage, "ja");
   const koSettings = sanitizeSettings({ outputLanguage: "ko", localLanguage: "zh-TW" });
   assert.equal(koSettings.outputLanguage, "ko");
@@ -702,12 +702,12 @@ test("Issue #3 & #6: multilingual settings, language detection, section category
   const zhTag = createTag("soft light");
   assert.equal(applySmartTranslationResult(zhTag, "柔和主光", "zh", "ja"), true);
   assert.equal(zhTag.translation, "柔和主光");
-  assert.equal(zhTag.translatedTo, "zh");
+  assert.equal(zhTag.translatedTo, "zh-CN");
 
   const cnToEnTag = createTag("柔和主光");
   assert.equal(applySmartTranslationResult(cnToEnTag, "soft key light", "en", "zh"), true);
   assert.equal(cnToEnTag.value, "soft key light");
-  assert.equal(cnToEnTag.translation, "柔和主光");
+  assert.equal(cnToEnTag.translation, "");
 
   // Issue #6: section category inference & phrase search API client
   assert.equal(inferSectionCategory("【构图与机位】"), "camera");

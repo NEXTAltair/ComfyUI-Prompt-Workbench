@@ -12,7 +12,10 @@ from collections import OrderedDict, defaultdict, deque
 from pathlib import Path
 from urllib.parse import urlparse
 
-from . import tagdb
+try:
+    from . import tagdb
+except ImportError:
+    import tagdb
 
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_CATALOG_BYTES = 4 * 1024 * 1024

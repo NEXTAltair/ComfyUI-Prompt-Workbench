@@ -19,8 +19,11 @@ import {
 import {
   DEFAULT_CATALOG_NAME,
   DEFAULT_SETTINGS,
+  SUPPORTED_LOCAL_LANGUAGES,
+  SUPPORTED_OUTPUT_LANGUAGES,
   exportEditorState,
   mergeFavoriteSettings,
+  normalizeTranslationLanguage,
   parseImportedState,
   sanitizeEditorState,
   sanitizeSettings,
@@ -100,6 +103,32 @@ export function clampTagListHeight(value) {
 
 export function clampPromptTextHeight(value) {
   return Math.min(MAX_PROMPT_TEXT_HEIGHT, Math.max(MIN_PROMPT_TEXT_HEIGHT, Math.round(Number(value) || DEFAULT_PROMPT_TEXT_HEIGHT)));
+}
+
+export function normalizeMarqueeRect(startX, startY, endX, endY) {
+  const left = Math.min(startX, endX);
+  const top = Math.min(startY, endY);
+  const right = Math.max(startX, endX);
+  const bottom = Math.max(startY, endY);
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+
+export function rectsIntersect(a, b) {
+  return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
+
+export function applyMarqueeSelection(tags, hitIndices, initialSelectedIds = new Set(), additive = false) {
+  let lastIndex = null;
+  tags.forEach((tag, index) => {
+    const selected = hitIndices.has(index) || (additive && initialSelectedIds.has(tag.id));
+    tag.selected = selected;
+    if (selected) lastIndex = index;
+  });
+  return lastIndex;
+}
+
+export function marqueePointerMatches(event, pointerId) {
+  return !String(event?.type || "").startsWith("pointer") || event.pointerId === pointerId;
 }
 
 function clampTagSetListHeight(value) {
@@ -416,6 +445,26 @@ export function containsJapaneseText(value) {
   return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(String(value || ""));
 }
 
+export function detectTextLanguage(value) {
+  const text = String(value || "");
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return "ja";
+  if (/\p{Script=Han}/u.test(text)) return "zh";
+  return "en";
+}
+
+function containsCjkText(value) {
+  return /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(String(value || ""));
+}
+
+function translationLanguageName(value) {
+  switch (normalizeTranslationLanguage(value)) {
+    case "en": return t("英語");
+    case "zh-CN": return t("中国語（簡体）");
+    case "zh-TW": return t("中国語（繁体）");
+    default: return t("日本語");
+  }
+}
+
 export function translatableTagText(value) {
   return promptBody(value);
 }
@@ -427,18 +476,27 @@ export function replaceTagTextPreservingSyntax(value, replacement) {
 export function applySmartTranslationResult(tag, translatedValue, target, localLanguage = "ja") {
   const translated = cleanTranslation(translatedValue);
   if (!tag || !translated) return false;
-  if (target === "en" && containsJapaneseText(translated)) return false;
-  if (target.toLocaleLowerCase().startsWith("ja") && !containsJapaneseText(translated)) return false;
+  const normalizedTarget = normalizeTranslationLanguage(target) || String(target || "");
+  const targetBase = normalizedTarget.toLocaleLowerCase().split("-", 1)[0];
+  if (targetBase === "en" && containsCjkText(translated)) return false;
+  if (targetBase === "ja" && !containsJapaneseText(translated)) return false;
+  if (targetBase === "zh" && !/\p{Script=Han}/u.test(translated)) return false;
 
   const sourceText = translatableTagText(tag.value);
-  if (target === "en" && containsJapaneseText(sourceText)) {
+  const sourceLanguage = detectTextLanguage(sourceText);
+  if (targetBase === "en" && sourceLanguage !== "en") {
     tag.value = replaceTagTextPreservingSyntax(tag.value, translated);
-    tag.translation = sourceText;
-    tag.translatedTo = localLanguage;
+    if (normalizeTranslationLanguage(localLanguage) === "ja" && containsJapaneseText(sourceText)) {
+      tag.translation = sourceText;
+      tag.translatedTo = "ja";
+    } else {
+      tag.translation = "";
+      tag.translatedTo = "";
+    }
     tag.type = classifyTag(tag.value);
   } else {
     tag.translation = translated;
-    tag.translatedTo = target;
+    tag.translatedTo = normalizedTarget;
   }
   tag.translationError = "";
   tag.translationErrorTarget = "";
@@ -1188,10 +1246,15 @@ export class PromptEditor {
     ]);
 
     this.bulkBar = element("div", { className: "paio-bulk" });
-    this.tagSummary = element("div", { className: "paio-tag-summary" });
+    this.tagSummary = element("span");
+    const tagSummaryRow = element("div", { className: "paio-tag-summary" }, [
+      element("span", { className: "paio-hint", text: t("Shift+ドラッグ: 矩形選択 / Shift・Ctrl+クリック: 複数選択") }),
+      this.tagSummary,
+    ]);
     this.tagList = element("div", { className: "paio-tags" });
     this.tagList.setAttribute("role", "list");
     this.tagList.style.height = `${clampTagListHeight(this.settings.tagListHeight)}px`;
+    this.attachTagListMarquee();
     const tagListResizeHandle = element("div", { className: "paio-example-resize-handle paio-tag-list-resize-handle" }, [
       element("span", { className: "paio-example-resize-mark", text: "⋯" }),
     ]);
@@ -1264,7 +1327,7 @@ export class PromptEditor {
     this.status.setAttribute("aria-live", "polite");
     const currentTagsPane = collapsiblePane(t("現在のタグ"), "paio-current-tags-pane", [
       this.bulkBar,
-      this.tagSummary,
+      tagSummaryRow,
       this.tagList,
       tagListResizeHandle,
       this.status,
@@ -1396,8 +1459,8 @@ export class PromptEditor {
     const label = element("span", { className: "paio-translation-label", text: t("表示") });
     const modes = element("div", { className: "paio-segmented" });
     this.translationDisplayButtons = new Map();
-    for (const [value, text] of [["original", "原文"], ["local", "日本語"], ["both", "両方"]]) {
-      const control = button(t(text), () => {
+    for (const [value, text] of [["original", t("原文")], ["local", translationLanguageName(this.settings.localLanguage)], ["both", t("両方")]]) {
+      const control = button(text, () => {
         this.settings.translationDisplay = value;
         this.persist();
         this.renderTranslationControls();
@@ -1406,10 +1469,11 @@ export class PromptEditor {
       control.classList.add("paio-segmented-button");
       control.setAttribute("aria-pressed", "false");
       this.translationDisplayButtons.set(value, control);
+      if (value === "local") this.localTranslationDisplayButton = control;
       modes.append(control);
     }
 
-    this.translateButton = button(t("翻訳"), () => this.translatePrompt(), t("日本語タグを英語へ置換し、英語タグへ日本語訳を追加"));
+    this.translateButton = button(t("翻訳"), () => this.translatePrompt(), t("英語以外のタグを英語へ置換し、英語タグへ選択した対訳を追加"));
     this.translateButton.classList.add("paio-translate-button");
     bar.append(label, modes, this.translateButton);
     return bar;
@@ -1453,12 +1517,19 @@ export class PromptEditor {
     }
     provider.value = this.settings.translationProvider;
     const output = element("select", { className: "paio-select" });
-    for (const [value, label] of [["en", "英語"], ["ja", "日本語"]]) {
-      const option = element("option", { text: t(label) });
+    for (const value of SUPPORTED_OUTPUT_LANGUAGES) {
+      const option = element("option", { text: translationLanguageName(value) });
       option.value = value;
       output.append(option);
     }
     output.value = this.settings.outputLanguage;
+    const localLanguage = element("select", { className: "paio-select" });
+    for (const value of SUPPORTED_LOCAL_LANGUAGES) {
+      const option = element("option", { text: translationLanguageName(value) });
+      option.value = value;
+      localLanguage.append(option);
+    }
+    localLanguage.value = this.settings.localLanguage;
     const auto = element("input", { type: "checkbox" });
     auto.checked = this.settings.autoTranslate;
     const replaceUnderscores = element("input", { type: "checkbox" });
@@ -1515,8 +1586,9 @@ export class PromptEditor {
     translationPanel.append(
       element("h4", { text: t("翻訳") }),
       this.labeled(t("翻訳プロバイダー"), provider),
+      this.labeled(t("対訳言語"), localLanguage),
       this.labeled(t("入力時に自動翻訳"), auto),
-      element("p", { className: "paio-settings-help", text: t("上部の「翻訳」ボタンは、日本語タグを英語へ置換し、英語タグには日本語訳を追加します。") }),
+      element("p", { className: "paio-settings-help", text: t("上部の「翻訳」ボタンは、英語以外のタグを英語へ置換し、英語タグには選択した対訳を追加します。") }),
     );
     const filePanel = element("section", { className: "paio-settings-panel paio-library-panel", dataset: { panel: "files" } }, libraryManager.fileRoot);
     const libraryPanel = element("section", { className: "paio-settings-panel paio-library-panel", dataset: { panel: "library" } }, libraryManager.editorRoot);
@@ -1549,6 +1621,7 @@ export class PromptEditor {
       this.settings.duplicatePolicy = duplicate.value;
       this.settings.translationProvider = provider.value;
       this.settings.outputLanguage = output.value;
+      this.settings.localLanguage = localLanguage.value;
       this.settings.autoTranslate = auto.checked;
       this.settings.replaceUnderscoresForOutput = replaceUnderscores.checked;
       this.settings.tagColors = Object.fromEntries(Object.entries(colorInputs).map(([key, input]) => [key, input.value]));
@@ -3013,6 +3086,9 @@ export class PromptEditor {
 
   renderTranslationControls() {
     const mode = this.settings.translationDisplay || "original";
+    if (this.localTranslationDisplayButton) {
+      this.localTranslationDisplayButton.textContent = translationLanguageName(this.settings.localLanguage);
+    }
     for (const [value, control] of this.translationDisplayButtons || []) {
       const active = value === mode;
       control.classList.toggle("is-active", active);
@@ -3108,7 +3184,7 @@ export class PromptEditor {
     if (tag.blacklistMatch) notices.push(t("ブラックリスト一致"));
     if (tag.missingModel) notices.push(t("モデルが見つかりません"));
     if (tag.translationError) notices.push(tag.translationError);
-    row.title = [translation, ...notices, t("クリック: 有効/無効、ダブルクリック: 編集、右クリック: 詳細操作")].filter(Boolean).join("\n");
+    row.title = [translation, ...notices, t("クリック: 有効/無効、ダブルクリック: 編集、右クリック: 詳細操作、Shift+ドラッグ: 矩形選択、Shift/Ctrl+クリック: 複数選択")].filter(Boolean).join("\n");
 
     const selectMark = element("span", { className: "paio-select-mark", text: tag.selected ? "✓" : "" });
     selectMark.setAttribute("aria-hidden", "true");
@@ -3122,8 +3198,9 @@ export class PromptEditor {
     appendPresentChildren(row, selectMark, stateMark, content, warning);
 
     row.addEventListener("click", (event) => {
-      if (this.didDrag) {
+      if (this.didDrag || this.didMarqueeDrag) {
         this.didDrag = false;
+        this.didMarqueeDrag = false;
         return;
       }
       if (event.shiftKey || event.ctrlKey || event.metaKey) {
@@ -3166,6 +3243,10 @@ export class PromptEditor {
       }
     });
     row.addEventListener("dragstart", (event) => {
+      if (event.shiftKey || this.didMarqueeDrag) {
+        event.preventDefault();
+        return;
+      }
       this.dragIndex = index;
       this.didDrag = true;
       row.classList.add("is-dragging");
@@ -3271,6 +3352,7 @@ export class PromptEditor {
       return control;
     };
     const title = element("strong", { className: "paio-context-title", text: tag.value || t("空タグ") });
+    const selectedCount = tag.selected ? this.currentTags.filter((item) => item.selected).length : 0;
     const currentWeight = getTagWeight(tag.value);
     const weightLabel = tag.type === "lora" ? t("LoRA強度") : tag.type === "lycoris" ? t("LyCORIS強度") : t("重み");
     const weightInput = element("input", { className: "paio-context-weight-input" });
@@ -3340,9 +3422,11 @@ export class PromptEditor {
         if (row) this.beginInlineEdit(row, tag, index);
       }),
       action(t("英語へ翻訳"), () => this.translateIndexes([index], "en")),
-      action(t("日本語へ翻訳"), () => this.translateIndexes([index], this.settings.localLanguage)),
+      action(t("{language}へ翻訳", { language: translationLanguageName(this.settings.localLanguage) }), () => this.translateIndexes([index], this.settings.localLanguage)),
       action(t(tag.enabled ? "無効にする" : "有効にする"), () => this.toggleOne(index)),
-      action(t("コピー"), async () => { await copyText(tag.value); this.setStatus(t("タグをコピーしました")); }),
+      selectedCount > 1
+        ? action(t("{count}件をコピー", { count: selectedCount }), () => this.copySelected(false, { includeDisabled: true }))
+        : action(t("コピー"), async () => { await copyText(tag.value); this.setStatus(t("タグをコピーしました")); }),
       action(t("削除"), () => this.deleteOneById(tag.id), "is-danger"),
     );
     menu.style.left = `${Math.max(6, Math.min(event.clientX, window.innerWidth - 246))}px`;
@@ -3475,6 +3559,179 @@ export class PromptEditor {
     if (this.settings.autoTranslate) {
       this.translatePrompt();
     }
+  }
+
+  attachTagListMarquee() {
+    const commitActiveInlineEdit = () => {
+      const activeInput = this.tagList.querySelector(".paio-tag-input");
+      if (activeInput && typeof activeInput.blur === "function") activeInput.blur();
+    };
+    this.tagList.addEventListener("mousedown", (event) => {
+      if (event.button !== 0 || !event.shiftKey) return;
+      if (event.target?.closest?.("input, textarea, select, button")) return;
+      commitActiveInlineEdit();
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    this.tagList.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || !event.shiftKey) return;
+      if (event.target?.closest?.("input, textarea, select, button")) return;
+      clearTimeout(this.clickTimer);
+      this.clickTimer = null;
+      commitActiveInlineEdit();
+      event.preventDefault();
+      event.stopPropagation();
+      const targetRow = event.target?.closest?.(".paio-tag");
+      const wasDraggable = targetRow ? targetRow.draggable : false;
+      if (targetRow) targetRow.draggable = false;
+      const pointerId = event.pointerId;
+      const startClientX = event.clientX;
+      const startClientY = event.clientY;
+      const initialRect = this.tagList.getBoundingClientRect();
+      const initialScaleX = this.tagList.offsetWidth > 0 ? initialRect.width / this.tagList.offsetWidth : 1;
+      const initialScaleY = this.tagList.offsetHeight > 0 ? initialRect.height / this.tagList.offsetHeight : 1;
+      const startContentX = Math.max(0, Math.min(this.tagList.scrollWidth, (startClientX - initialRect.left) / initialScaleX + this.tagList.scrollLeft));
+      const startContentY = Math.max(0, Math.min(this.tagList.scrollHeight, (startClientY - initialRect.top) / initialScaleY + this.tagList.scrollTop));
+      const additive = event.ctrlKey || event.metaKey;
+      const initialSelectedIds = new Set(this.currentTags.filter((tag) => tag.selected).map((tag) => tag.id));
+      let dragging = false;
+      let finished = false;
+      let marqueeBox = null;
+      let listRect = null;
+      let scaleX = 1;
+      let scaleY = 1;
+      let cachedRows = [];
+      let lastScrollLeft = this.tagList.scrollLeft;
+      let lastScrollTop = this.tagList.scrollTop;
+
+      const cacheGeometry = () => {
+        listRect = this.tagList.getBoundingClientRect();
+        scaleX = this.tagList.offsetWidth > 0 ? listRect.width / this.tagList.offsetWidth : 1;
+        scaleY = this.tagList.offsetHeight > 0 ? listRect.height / this.tagList.offsetHeight : 1;
+        lastScrollLeft = this.tagList.scrollLeft;
+        lastScrollTop = this.tagList.scrollTop;
+        cachedRows = [...this.tagList.querySelectorAll(".paio-tag")].map((row) => {
+          const index = Number(row.dataset.tagIndex);
+          const rect = row.getBoundingClientRect();
+          const left = (rect.left - listRect.left) / scaleX + lastScrollLeft;
+          const top = (rect.top - listRect.top) / scaleY + lastScrollTop;
+          const right = (rect.right - listRect.left) / scaleX + lastScrollLeft;
+          const bottom = (rect.bottom - listRect.top) / scaleY + lastScrollTop;
+          return {
+            row,
+            index,
+            contentRect: { left, top, right, bottom },
+            mark: row.querySelector(".paio-select-mark"),
+            selected: Boolean(this.currentTags[index]?.selected),
+            target: false,
+          };
+        });
+      };
+
+      const updateSelection = (clientX, clientY) => {
+        const rowsDetached = cachedRows.some((item) => !item.row?.isConnected);
+        if (marqueeBox && !marqueeBox.isConnected) {
+          this.tagList.append(marqueeBox);
+        }
+        if (!listRect || rowsDetached || this.tagList.scrollLeft !== lastScrollLeft || this.tagList.scrollTop !== lastScrollTop) {
+          cacheGeometry();
+        }
+        const toContentX = (x) => Math.max(0, Math.min(this.tagList.scrollWidth, (x - listRect.left) / scaleX + lastScrollLeft));
+        const toContentY = (y) => Math.max(0, Math.min(this.tagList.scrollHeight, (y - listRect.top) / scaleY + lastScrollTop));
+        const boxRect = normalizeMarqueeRect(
+          startContentX,
+          startContentY,
+          toContentX(clientX),
+          toContentY(clientY),
+        );
+        if (marqueeBox) {
+          marqueeBox.style.left = `${boxRect.left}px`;
+          marqueeBox.style.top = `${boxRect.top}px`;
+          marqueeBox.style.width = `${boxRect.width}px`;
+          marqueeBox.style.height = `${boxRect.height}px`;
+        }
+        const hitIndices = new Set();
+        for (const item of cachedRows) {
+          if (Number.isInteger(item.index) && rectsIntersect(boxRect, item.contentRect)) {
+            hitIndices.add(item.index);
+          }
+        }
+        this.lastSelectedIndex = applyMarqueeSelection(this.currentTags, hitIndices, initialSelectedIds, additive);
+        for (const item of cachedRows) {
+          const nextSelected = Boolean(this.currentTags[item.index]?.selected);
+          const nextTarget = hitIndices.has(item.index);
+          if (item.selected !== nextSelected) {
+            item.selected = nextSelected;
+            item.row.classList.toggle("is-selected", nextSelected);
+            if (item.mark) item.mark.textContent = nextSelected ? "✓" : "";
+          }
+          if (item.target !== nextTarget) {
+            item.target = nextTarget;
+            item.row.classList.toggle("is-marquee-target", nextTarget);
+          }
+        }
+      };
+
+      const onMove = (moveEvent) => {
+        if (finished) return;
+        if (!marqueePointerMatches(moveEvent, pointerId)) return;
+        if (!moveEvent.shiftKey) {
+          finish(moveEvent);
+          return;
+        }
+        if (!dragging) {
+          if (Math.hypot(moveEvent.clientX - startClientX, moveEvent.clientY - startClientY) < 1) return;
+          dragging = true;
+          this.didMarqueeDrag = true;
+          this.tagList.classList.add("is-marquee-selecting");
+          this.tagList.setPointerCapture?.(pointerId);
+          cacheGeometry();
+          marqueeBox = element("div", { className: "paio-marquee-box" });
+          this.tagList.append(marqueeBox);
+        }
+        moveEvent.preventDefault();
+        moveEvent.stopPropagation();
+        updateSelection(moveEvent.clientX, moveEvent.clientY);
+      };
+
+      const onKeyUp = (keyEvent) => {
+        if (keyEvent.key === "Shift") finish(keyEvent);
+      };
+
+      const finish = (endEvent) => {
+        if (finished) return;
+        if (!marqueePointerMatches(endEvent, pointerId)) return;
+        finished = true;
+        window.removeEventListener("pointermove", onMove, true);
+        window.removeEventListener("pointerup", finish, true);
+        window.removeEventListener("pointercancel", finish, true);
+        window.removeEventListener("keyup", onKeyUp, true);
+        if (targetRow) targetRow.draggable = wasDraggable;
+        if (!dragging) return;
+        this.tagList.releasePointerCapture?.(pointerId);
+        if (endEvent?.type === "pointerup" && Number.isFinite(endEvent.clientX) && Number.isFinite(endEvent.clientY)) {
+          updateSelection(endEvent.clientX, endEvent.clientY);
+        }
+        marqueeBox?.remove();
+        this.tagList.classList.remove("is-marquee-selecting");
+        this.persist();
+        this.render();
+        if (endEvent?.type === "pointerup" || endEvent?.type === "pointercancel") {
+          window.setTimeout(() => { this.didMarqueeDrag = false; }, 0);
+        } else {
+          const clearClickGuard = () => {
+            window.setTimeout(() => { this.didMarqueeDrag = false; }, 0);
+          };
+          window.addEventListener("pointerup", clearClickGuard, { capture: true, once: true });
+          window.addEventListener("pointercancel", clearClickGuard, { capture: true, once: true });
+        }
+      };
+
+      window.addEventListener("pointermove", onMove, true);
+      window.addEventListener("pointerup", finish, true);
+      window.addEventListener("pointercancel", finish, true);
+      window.addEventListener("keyup", onKeyUp, true);
+    });
   }
 
   selectIndex(index, range, additive) {
@@ -3636,11 +3893,11 @@ export class PromptEditor {
         const tag = tasks[offset] && currentTag(tasks[offset]);
         if (!tag) return;
         const translated = promptBody(cleanTranslation(result?.translated));
-        tag.translation = translated;
-        tag.translatedTo = translated ? target : "";
-        tag.translationError = translated ? "" : (result?.error || t("翻訳結果が空でした"));
-        tag.translationErrorTarget = translated ? "" : target;
-        if (!translated) emptyCount += 1;
+        if (!applySmartTranslationResult(tag, translated, target, this.settings.localLanguage)) {
+          tag.translationError = result?.error || t("翻訳結果が空でした");
+          tag.translationErrorTarget = target;
+          emptyCount += 1;
+        }
       });
       this.syncToWidgets();
       this.render();
@@ -3673,20 +3930,25 @@ export class PromptEditor {
     }
     if (generation !== this.translationGeneration || this.disposed) return;
     const specialTypes = new Set(["lora", "lycoris", "embedding", "wildcard", "dynamic"]);
-    const japaneseTasks = [];
-    const localTasks = [];
+    const translationTarget = this.settings.outputLanguage === "en"
+      ? this.settings.localLanguage
+      : this.settings.outputLanguage;
+    const canonicalTasks = [];
     const requestId = this.translationRequestId = (this.translationRequestId || 0) + 1;
     for (const tag of this.currentTags) {
       if (specialTypes.has(tag.type)) continue;
       const sourceText = translatableTagText(tag.value);
       const task = { id: tag.id, originalValue: tag.value, text: sourceText };
       tag.translationRequestId = requestId;
-      if (containsJapaneseText(sourceText)) japaneseTasks.push(task);
-      else if (!cleanTranslation(tag.translation) || tag.translatedTo !== this.settings.localLanguage) localTasks.push(task);
+      if (detectTextLanguage(sourceText) !== "en") canonicalTasks.push(task);
     }
 
-    const taskCount = japaneseTasks.length + localTasks.length;
-    if (!taskCount) return this.setStatus(t("翻訳が必要なタグはありません"));
+    const needsLocalTranslation = (tag) => translationTarget !== "en"
+      && detectTextLanguage(translatableTagText(tag.value)) === "en"
+      && (!cleanTranslation(tag.translation) || tag.translatedTo !== translationTarget);
+    if (!canonicalTasks.length && !this.currentTags.some((tag) => !specialTypes.has(tag.type) && needsLocalTranslation(tag))) {
+      return this.setStatus(t("翻訳が必要なタグはありません"));
+    }
 
     this.translationBusy = true;
     if (this.translateButton) {
@@ -3694,10 +3956,12 @@ export class PromptEditor {
       this.translateButton.textContent = t("翻訳中…");
     }
     this.pushUndo();
-    [...japaneseTasks, ...localTasks].forEach((task) => {
+    canonicalTasks.forEach((task) => {
       const tag = this.tags.find((item) => item.id === task.id);
       if (tag) tag.translationError = "";
     });
+    let taskCount = canonicalTasks.length
+      + this.currentTags.filter((tag) => !specialTypes.has(tag.type) && needsLocalTranslation(tag)).length;
     this.setStatus(t("{count}件を翻訳中…", { count: taskCount }));
 
     const progress = new Map();
@@ -3725,31 +3989,55 @@ export class PromptEditor {
     };
 
     try {
-      const batches = await Promise.all([
-        execute(japaneseTasks, "en"),
-        execute(localTasks, this.settings.localLanguage),
-      ]);
-      if (generation !== this.translationGeneration || this.disposed) return;
       let replaced = 0;
       let supplemented = 0;
       let failed = 0;
-      for (const { task, target, result } of batches.flat()) {
-        const tag = this.tags.find((item) => item.id === task.id);
-        if (!tag || tag.value !== task.originalValue || tag.translationRequestId !== requestId) continue;
-        const translated = cleanTranslation(result?.translated);
-        if (applySmartTranslationResult(tag, translated, target, this.settings.localLanguage)) {
-          if (target === "en") replaced += 1;
-          else supplemented += 1;
-        } else {
-          tag.translationError = result?.error || t("翻訳結果が空でした");
-          tag.translationErrorTarget = target;
-          failed += 1;
+
+      const applyResults = (entries) => {
+        for (const { task, target, result } of entries) {
+          const tag = this.tags.find((item) => item.id === task.id);
+          if (!tag || tag.value !== task.originalValue || tag.translationRequestId !== requestId) continue;
+          const translated = cleanTranslation(result?.translated);
+          if (applySmartTranslationResult(tag, translated, target, translationTarget)) {
+            if (target === "en") replaced += 1;
+            else supplemented += 1;
+          } else {
+            tag.translationError = result?.error || t("翻訳結果が空でした");
+            tag.translationErrorTarget = target;
+            failed += 1;
+          }
         }
+      };
+
+      applyResults(await execute(canonicalTasks, "en"));
+      if (generation !== this.translationGeneration || this.disposed) return;
+
+      const localTasks = this.currentTags
+        .filter((tag) => !specialTypes.has(tag.type) && needsLocalTranslation(tag))
+        .map((tag) => {
+          tag.translationRequestId = requestId;
+          tag.translationError = "";
+          return { id: tag.id, originalValue: tag.value, text: translatableTagText(tag.value) };
+        });
+      taskCount = canonicalTasks.length + localTasks.length;
+      if (localTasks.length) {
+        this.setStatus(t("{count}件を翻訳中…", { count: taskCount }));
+        applyResults(await execute(localTasks, translationTarget));
+      }
+      if (generation !== this.translationGeneration || this.disposed) return;
+
+      for (const task of [...canonicalTasks, ...localTasks]) {
+        const tag = this.tags.find((item) => item.id === task.id);
+        if (tag && tag.translationRequestId === requestId && !tag.translationError) tag.translationErrorTarget = "";
       }
       this.applyBlacklist(this.settings.blacklistAction !== "warn");
       this.syncToWidgets();
       this.render();
-      const completed = t("日本語{replaced}件を英語へ置換、日本語訳{supplemented}件を追加", { replaced, supplemented });
+      const completed = t("英語置換{replaced}件、{language}訳{supplemented}件を追加", {
+        replaced,
+        supplemented,
+        language: translationLanguageName(translationTarget),
+      });
       if (failed) this.setStatus(t("{completed}。{failed}件は翻訳できませんでした。翻訳ボタンで再試行できます", { completed, failed }), true);
       else this.setStatus(t("{completed}しました", { completed }));
     } catch (error) {
@@ -3779,17 +4067,23 @@ export class PromptEditor {
       .map((tag, index) => ({ tag, index }))
       .filter(({ tag }) => tag.translationError);
     if (!failures.length) return this.setStatus(t("再試行が必要な翻訳はありません"));
-    const english = failures.filter(({ tag }) => tag.translationErrorTarget === "en").map(({ index }) => index);
-    const local = failures.filter(({ tag }) => tag.translationErrorTarget !== "en").map(({ index }) => index);
-    if (english.length) await this.translateIndexes(english, "en");
-    if (local.length) await this.translateIndexes(local, this.settings.localLanguage);
+    const byTarget = new Map();
+    for (const { tag, index } of failures) {
+      const target = normalizeTranslationLanguage(tag.translationErrorTarget) || this.settings.localLanguage;
+      if (!byTarget.has(target)) byTarget.set(target, []);
+      byTarget.get(target).push(index);
+    }
+    for (const [target, indexes] of byTarget) await this.translateIndexes(indexes, target);
   }
 
-  async copySelected(withTranslation) {
+  async copySelected(withTranslation, options = {}) {
     const selected = this.currentTags.filter((tag) => tag.selected);
+    const exportTags = options.includeDisabled
+      ? selected.map((tag) => ({ ...tag, enabled: true }))
+      : selected;
     const value = withTranslation
       ? selected.map((tag) => cleanTranslation(tag.translation) ? `${tag.value} (${cleanTranslation(tag.translation)})` : tag.value).join(", ")
-      : this.outputPromptForExport(selected);
+      : this.outputPromptForExport(exportTags);
     await copyText(value);
     this.setStatus(t("選択タグをコピーしました"));
   }
