@@ -1,12 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { promptTokenAt, shouldSearchTagDb, tagDbKey } from "../web/tagdb.js";
+import { promptTokenAt, promptTokenSpanAt, shouldSearchTagDb, tagDbKey } from "../web/tagdb.js";
 
 test("promptTokenAt returns the tag being typed", () => {
   assert.deepEqual(promptTokenAt("1girl, long ha", 14), { start: 7, end: 14, text: "long ha" });
   assert.deepEqual(promptTokenAt("(long ha", 8), { start: 1, end: 8, text: "long ha" });
   assert.deepEqual(promptTokenAt("a,\nblue", 7), { start: 3, end: 7, text: "blue" });
   assert.equal(promptTokenAt("long hair, solo", 4).text, "long");
+});
+
+test("promptTokenSpanAt preserves attention suffixes, escaped delimiters, and internal parens", () => {
+  const weighted = promptTokenSpanAt("(long ha:1.2), solo", 8);
+  assert.deepEqual(weighted, { start: 1, end: 8, text: "long ha", hasFollowingSeparator: true });
+  const internal = promptTokenSpanAt("hatsune miku (vocaloid), solo", 17);
+  assert.deepEqual(internal, { start: 0, end: 23, text: "hatsune miku (vocaloid)", hasFollowingSeparator: true });
+  const escaped = promptTokenSpanAt("hatsune miku \\(vocaloid\\), solo", 18);
+  assert.deepEqual(escaped, { start: 0, end: 25, text: "hatsune miku \\(vocaloid\\)", hasFollowingSeparator: true });
 });
 
 test("shouldSearchTagDb skips prompt syntax and single latin letters", () => {
