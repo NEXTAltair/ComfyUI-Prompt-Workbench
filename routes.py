@@ -1303,6 +1303,31 @@ def _split_text_chunks(text, max_bytes=450):
             if len(part.encode("utf-8")) <= max_bytes:
                 segments.append((part, joiner))
                 continue
+            words = part.split(" ")
+            if len(words) > 1:
+                buf = ""
+                for word in words:
+                    if not word:
+                        continue
+                    candidate = f"{buf} {word}" if buf else word
+                    if buf and len(candidate.encode("utf-8")) > max_bytes:
+                        segments.append((buf.strip(), joiner))
+                        joiner = " "
+                        buf = ""
+                    if len(word.encode("utf-8")) > max_bytes:
+                        for ch in word:
+                            ch_cand = buf + ch
+                            if buf and len(ch_cand.encode("utf-8")) > max_bytes:
+                                segments.append((buf.strip(), joiner))
+                                joiner = " "
+                                buf = ch
+                            else:
+                                buf = ch_cand
+                    else:
+                        buf = f"{buf} {word}" if buf else word
+                if buf.strip():
+                    segments.append((buf.strip(), joiner))
+                continue
             buf = ""
             for ch in part:
                 candidate = buf + ch
@@ -1436,11 +1461,18 @@ async def translate_text(provider, text, source="auto", target="en", timeout=12,
         return cached, True
 
     local_result = _local_translate(text, target, catalog_name)
+    tagdb_hit = False
     if local_result == text:
         try:
-            local_result = await asyncio.to_thread(tagdb.translate, text, target) or text
+            tagdb_result = await asyncio.to_thread(tagdb.translate, text, target)
+            if tagdb_result:
+                local_result = tagdb_result
+                tagdb_hit = True
         except sqlite3.Error:
             pass
+    if tagdb_hit and local_result != text:
+        _cache_set(key, local_result)
+        return local_result, False
     if target.lower().startswith("ja") and local_result != text:
         _cache_set(key, local_result)
         return local_result, False

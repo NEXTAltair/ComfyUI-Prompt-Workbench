@@ -41,7 +41,7 @@ import {
 import { fetchSharedFavorites, saveSharedFavorites, sharedFavoritesStore } from "./favorites.js";
 export { fetchSharedFavorites, saveSharedFavorites };
 import { translateTags } from "./translation.js";
-import { attachTagSuggestions, searchPhraseCatalog, searchTagDb, shouldSearchTagDb, tagDbKey, validateTagDb } from "./tagdb.js";
+import { attachTagSuggestions, promptTokenSpanAt, searchPhraseCatalog, searchTagDb, shouldSearchTagDb, tagDbKey, validateTagDb } from "./tagdb.js";
 import { applyCategoryColor, categoryColorId, categoryBaseColor, majorCategory,
   sanitizeCategoryColors, validCategoryColor, tagCategoryIndex, categoryPromptKey } from "./category_colors.js";
 import {
@@ -1040,6 +1040,7 @@ export class PromptEditor {
         replaceUnderscores: this.settings.replaceUnderscoresForOutput,
         wrapBraces: this.wrapBraces,
         includeNegativeInPrompt: this.includeNegativeInPrompt,
+        nestRoles: Boolean(this.nestRoles),
       });
     }
     return {
@@ -1117,9 +1118,10 @@ export class PromptEditor {
       const parsed = parseStructuredPrompt(widgetValue, this.sections);
       this.sections = parsed.sections;
       this.activeSectionId = this.sections[0]?.id || "sec-1";
-      this.outputFormat = "structured";
+      this.outputFormat = parsed.isJson ? "json" : "structured";
+      this.nestRoles = Boolean(parsed.nestRoles);
       this.wrapBraces = parsed.wrapBraces;
-      this.includeNegativeInPrompt = parsed.sections.some((section) => section.role === "negative");
+      this.includeNegativeInPrompt = !this.nestRoles && parsed.sections.some((section) => section.role === "negative");
       if (negativeValue.trim() && !this.sections.some((section) => section.role === "negative")) {
         const negParsed = parsePrompt(negativeValue);
         this.sections.push(createSection({
@@ -1431,7 +1433,7 @@ export class PromptEditor {
     if (!Array.isArray(this.sections)) return "";
     const socketNames = this.sectionSocketNames();
     const outputLanguage = this.settings?.outputLanguage || "en";
-    const replaceUnderscores = Boolean(this.settings?.replaceUnderscores);
+    const replaceUnderscores = Boolean(this.settings?.replaceUnderscoresForOutput);
     const structuredMode = this.outputFormat === "structured" || this.outputFormat === "json";
     const outputOrder = Array.isArray(this.node?.outputs)
       ? this.node.outputs.slice(2).map((output) => output?._paioSectionOutId).filter(Boolean)
@@ -1440,6 +1442,7 @@ export class PromptEditor {
       version: 1,
       wrap_braces: Boolean(this.wrapBraces),
       include_negative_in_prompt: Boolean(this.includeNegativeInPrompt),
+      nest_roles: Boolean(this.nestRoles),
       output_order: outputOrder,
       sections: this.sections.map((section) => {
         let text = "";
@@ -1833,6 +1836,17 @@ export class PromptEditor {
       api: this.api,
       language: tagDbLanguage,
       onPick: (item) => {
+        const raw = String(this.addInput.value || "");
+        const caret = Number.isInteger(this.addInput.selectionStart) ? this.addInput.selectionStart : raw.length;
+        const span = promptTokenSpanAt(raw, caret);
+        const before = raw.slice(0, span.start).trim();
+        const after = raw.slice(span.end).replace(/^[\s,]+/u, "").trim();
+        if (before || after) {
+          const insertion = span.hasFollowingSeparator ? item.tag : `${item.tag}, `;
+          this.addInput.setRangeText(insertion, span.start, span.end, "end");
+          this.addFromInput();
+          return;
+        }
         this.pushUndo();
         this.addValues(
           [{ value: item.tag, translation: item.translations[0] || "", translatedTo: this.settings.localLanguage }],
@@ -3881,8 +3895,10 @@ export class PromptEditor {
     this.dirtySectionIds?.clear();
     if (parsed.isJson) {
       this.outputFormat = "json";
+      this.nestRoles = Boolean(parsed.nestRoles);
     } else if (parsed.wrapBraces || parsed.sections.length > 1 || parsed.sections.some((section) => section.title)) {
       this.outputFormat = "structured";
+      this.nestRoles = false;
     }
     this.wrapBraces = parsed.wrapBraces;
     if (parsed.wrapBraces && parsed.sections.some((section) => section.role === "negative")) {
@@ -3907,6 +3923,7 @@ export class PromptEditor {
       this.applyPromptText(prevId);
     }
     this.activeSectionId = sectionId;
+    this.lastSelectedIndex = -1;
     this.renderLimit = MAX_RENDERED_TAGS;
     this.rebuildSectionViews?.();
     this.promptTextarea = this.activeTagPromptTextarea || this.singlePromptTextarea;
@@ -4127,24 +4144,35 @@ export class PromptEditor {
     const tagSecs = this.sections.filter((s) => s.mode !== "prose" && s.tags?.length);
     if (tagSecs.length) {
       const generation = this.translationGeneration;
-      const localBase = String(this.settings.localLanguage || "ja").toLocaleLowerCase().split("-", 1)[0];
-      const items = tagSecs.flatMap((sec) => sec.tags.map((tag) => ({ sec, tag, text: translatableTagText(tag.value) })))
+      const targetLang = this.settings.localLanguage || "ja";
+      const localBase = String(targetLang).toLocaleLowerCase().split("-", 1)[0];
+      const requestId = this.translationRequestId = (this.translationRequestId || 0) + 1;
+      const items = tagSecs.flatMap((sec) => sec.tags.map((tag) => ({
+        secId: sec.id,
+        tagId: tag.id,
+        originalValue: tag.value,
+        text: translatableTagText(tag.value),
+      })))
         .filter((item) => item.text && detectTextLanguage(item.text) !== localBase);
       if (items.length) {
         this.setStatus(t("{count}件のタグを翻訳中…", { count: items.length }));
         const results = await translateTags(this.api, items.map((i) => i.text), {
           provider: this.settings.translationProvider,
           source: "auto",
-          target: this.settings.localLanguage,
+          target: targetLang,
           catalog: this.settings.libraryFile,
           timeoutMs: translationBatchTimeoutMs(items.length),
-          isCancelled: () => this.disposed || generation !== this.translationGeneration,
+          isCancelled: () => this.disposed || generation !== this.translationGeneration || this.translationRequestId !== requestId,
         });
+        if (this.disposed || generation !== this.translationGeneration || this.translationRequestId !== requestId) return;
         items.forEach((item, idx) => {
+          const currentSec = this.sections?.find((s) => s.id === item.secId);
+          const currentTag = currentSec?.tags?.find((tObj) => tObj.id === item.tagId);
+          if (!currentTag || currentTag.value !== item.originalValue) return;
           const tr = cleanTranslation(results[idx]?.translated);
           if (tr) {
-            item.tag.translation = tr;
-            item.tag.translatedTo = this.settings.localLanguage;
+            currentTag.translation = tr;
+            currentTag.translatedTo = targetLang;
           }
         });
       }
@@ -4172,15 +4200,18 @@ export class PromptEditor {
   async translateProseSections(targetSections, targetLang, fromTranslationField) {
     const pairs = targetSections
       .map((sec) => ({
-        sec,
+        secId: sec.id,
         sourceText: fromTranslationField ? String(sec.translation || "").trim() : String(sec.proseText || "").trim(),
+        destSnapshot: fromTranslationField ? String(sec.proseText || "").trim() : String(sec.translation || "").trim(),
       }))
       .filter((pair) => pair.sourceText);
     if (!pairs.length) {
       this.setStatus(t("翻訳対象のテキストがありません"));
       return;
     }
-    const provider = this.settings.translationProvider === "offline" ? "local" : (this.settings.translationProvider || "local");
+    const generation = this.translationGeneration;
+    const requestId = this.translationRequestId = (this.translationRequestId || 0) + 1;
+    const provider = this.settings.translationProvider || "local";
     this.setStatus(t("{count}ブロックを翻訳中…", { count: pairs.length }));
     try {
       const results = await translateTags(this.api, pairs.map((p) => p.sourceText), {
@@ -4189,13 +4220,30 @@ export class PromptEditor {
         target: targetLang,
         catalog: this.settings.libraryFile,
         timeoutMs: translationBatchTimeoutMs(pairs.length * 4),
+        isCancelled: () => this.disposed || generation !== this.translationGeneration || this.translationRequestId !== requestId,
       });
-      this.pushUndo();
-      let updated = 0;
-      pairs.forEach(({ sec }, idx) => {
+      if (this.disposed || generation !== this.translationGeneration || this.translationRequestId !== requestId) return;
+      const applicable = [];
+      pairs.forEach(({ secId, sourceText, destSnapshot }, idx) => {
+        const currentSec = this.sections?.find((item) => item.id === secId);
+        if (!currentSec) return;
+        const latestSource = fromTranslationField
+          ? String(currentSec.translation || "").trim()
+          : String(currentSec.proseText || "").trim();
+        const latestDest = fromTranslationField
+          ? String(currentSec.proseText || "").trim()
+          : String(currentSec.translation || "").trim();
+        if (latestSource !== sourceText || latestDest !== destSnapshot) return;
         const translated = cleanTranslation(results[idx]?.translated);
         if (!translated) return;
-        updated += 1;
+        applicable.push({ sec: currentSec, translated });
+      });
+      if (!applicable.length) {
+        this.setStatus(t("翻訳結果を取得できませんでした（プロバイダー設定を確認してください）"), true);
+        return;
+      }
+      this.pushUndo();
+      for (const { sec, translated } of applicable) {
         if (fromTranslationField) {
           sec.proseText = translated;
           sec.tags = [createTag(translated, { translation: sec.translation, translatedTo: this.settings.localLanguage })];
@@ -4203,13 +4251,12 @@ export class PromptEditor {
           sec.translation = translated;
           sec.translatedTo = targetLang;
         }
-      });
+      }
       this.syncToWidgets();
       this.render();
-      this.setStatus(updated
-        ? t("{count}ブロックを翻訳しました", { count: updated })
-        : t("翻訳結果を取得できませんでした（プロバイダー設定を確認してください）"), updated === 0);
+      this.setStatus(t("{count}ブロックを翻訳しました", { count: applicable.length }));
     } catch (error) {
+      if (this.disposed || generation !== this.translationGeneration || this.translationRequestId !== requestId) return;
       this.setStatus(t("翻訳に失敗しました: {error}", { error: error.message }), true);
     }
   }
@@ -4969,7 +5016,11 @@ export class PromptEditor {
   }
 
   replaceWithPreferredTag(index, preferred) {
-    const tag = this.currentTags[index];
+    const initialId = this.currentTags[index]?.id;
+    this.commitPromptBeforeAction();
+    const tag = initialId
+      ? this.currentTags.find((item) => item.id === initialId)
+      : this.currentTags[index];
     if (!tag) return;
     this.pushUndo();
     tag.value = replacePromptBody(tag.value, preferred);
@@ -5030,6 +5081,9 @@ export class PromptEditor {
       this.replaceWithPreferredTag(index, preferred);
     }, t("{tag} に置き換える", { tag: preferred })) : null;
     preferredButton?.classList.add("paio-tag-preferred");
+    preferredButton?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") event.stopPropagation();
+    });
     appendPresentChildren(row, selectMark, stateMark, content, preferredButton, warning);
 
     row.title = [translation, ...notices, tagDbNote, t("クリック: 有効/無効、ダブルクリック: 編集、右クリック: 詳細操作、Shift+ドラッグ: 矩形選択、Shift/Ctrl+クリック: 複数選択")].filter(Boolean).join("\n");
