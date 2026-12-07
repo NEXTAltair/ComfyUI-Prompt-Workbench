@@ -291,7 +291,8 @@ def _merge_dynamic_section_payload(sections_payload, dynamic_inputs, output_form
             body = normalize_structured_prompt("\n\n".join(rendered))
             return f"{{\n{body}\n}}" if apply_braces and body else body
         if any(mode == "prose" for _, _, _, mode in blocks):
-            return normalize_structured_prompt("\n\n".join(text for _, _, text, _ in blocks))
+            # Same ", " join as the frontend so toggling a section socket never reshapes the prompt.
+            return normalize_structured_prompt(", ".join(text for _, _, text, _ in blocks))
         return normalize_output_prompt(", ".join(text for _, _, text, _ in blocks))
 
     return (

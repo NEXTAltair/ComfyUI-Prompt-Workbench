@@ -121,6 +121,19 @@ class TestPromptWorkbenchNode(unittest.TestCase):
         self.assertEqual(len(col_obj), 3)
         self.assertEqual(col_obj["A_3"], "second")
 
+    def test_section_socket_keeps_mixed_prose_and_tags_prompt_identical(self):
+        node = PromptWorkbenchFork()
+        sections = [
+            {"id": "s1", "title": "", "socket_name": "Section 1", "role": "positive", "mode": "prose", "enabled": True, "text": "A girl smiles."},
+            {"id": "s2", "title": "", "socket_name": "Section 2", "role": "positive", "mode": "tags", "enabled": True, "text": "1girl, solo"},
+            {"id": "s3", "title": "", "socket_name": "Section 3", "role": "negative", "mode": "tags", "enabled": True, "text": "lowres", "socket_output": True},
+        ]
+        widgets = {"prompt": "A girl smiles., 1girl, solo", "negative": "lowres,", "output_format": "tags"}
+        plain = node.emit_prompt(**widgets, sections_payload=json.dumps({"sections": [dict(s, socket_output=False) for s in sections]}))
+        with_socket = node.emit_prompt(**widgets, sections_payload=json.dumps({"sections": sections}))
+        self.assertEqual(plain, ("A girl smiles., 1girl, solo", "lowres,"))
+        self.assertEqual(with_socket, (*plain, "lowres"))
+
     def test_tags_mode_flattens_newlines_and_normalizes_commas(self):
         node = PromptWorkbenchFork()
         prompt, negative = node.emit_prompt(
