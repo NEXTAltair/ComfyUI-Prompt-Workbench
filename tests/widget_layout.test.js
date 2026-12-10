@@ -157,7 +157,8 @@ test("split layout delegates vertical sizing to native CSS flex without mutating
 
   assert.equal(editor.root.style.height, "100%");
   assert.equal(editor.root.style.flex, "1 1 auto");
-  assert.deepEqual(editor.domWidget.computeSize(), [540, 420]);
+  // A computeSize() override would pin the row at a fixed height in ComfyUI_frontend 1.61.3+.
+  assert.equal(Object.hasOwn(editor.domWidget, "computeSize"), false);
   assert.equal(editor.domWidget.options.getMinHeight(), 420);
 
   editor.node.setSize([800, 1000]);

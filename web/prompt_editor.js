@@ -2201,10 +2201,12 @@ export class PromptEditor {
     this.domWidget = domWidget;
     domWidget.serialize = true;
     domWidget.serializeValue = async () => String(promptWidget?.value || "");
-    domWidget.computeSize = (width = this.node.size?.[0] || 540) => [
-      this.splitLayout ? 540 : width,
-      this.splitLayout ? 420 : this.widgetHeight(),
-    ];
+    // ComfyUI_frontend 1.61.3+ treats a widget with computeSize() as a fixed-height
+    // row. Two-pane mode must stay growable so the editor fills the node; its floor
+    // comes from getMinHeight() through DOMWidget.computeLayoutSize().
+    if (!this.splitLayout) {
+      domWidget.computeSize = (width = this.node.size?.[0] || 540) => [width, this.widgetHeight()];
+    }
     removeWidgetFromLayout(this.node, promptWidget);
     this.stabilizeLayout();
     this.node.setSize([
