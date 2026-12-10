@@ -781,6 +781,7 @@ export class PromptEditor {
     this.outputFormat = "tags";
     this.wrapBraces = false;
     this.includeNegativeInPrompt = false;
+    this.nestRoles = false;
     this.dirtySectionIds = new Set();
     this.sectionTextareas = new Map();
     this.settings = { ...DEFAULT_SETTINGS };
@@ -1061,6 +1062,7 @@ export class PromptEditor {
           outputFormat: this.outputFormat,
           wrapBraces: this.wrapBraces,
           includeNegativeInPrompt: this.includeNegativeInPrompt,
+          nestRoles: Boolean(this.nestRoles),
           settings: this.settings,
         }
       : { tags: this.tags, settings: this.settings, trailingSeparator: this.trailingSeparator };
@@ -1082,6 +1084,7 @@ export class PromptEditor {
       this.outputFormat = ["structured", "json"].includes(snapshot.outputFormat) ? snapshot.outputFormat : "tags";
       this.wrapBraces = Boolean(snapshot.wrapBraces);
       this.includeNegativeInPrompt = Boolean(snapshot.includeNegativeInPrompt);
+      this.nestRoles = Boolean(snapshot.nestRoles);
       this.dirtySectionIds?.clear();
     } else {
       this.tags = snapshot.tags;
@@ -1157,6 +1160,7 @@ export class PromptEditor {
       this.outputFormat = ["structured", "json"].includes(rawFmt) ? rawFmt : "tags";
       this.wrapBraces = false;
       this.includeNegativeInPrompt = false;
+      this.nestRoles = false;
     } else {
       this.tags = tagsWithoutTrailingPlaceholder(parsedWidget);
       this.trailingSeparator = parsedWidget.trailingSeparator;
@@ -1182,6 +1186,7 @@ export class PromptEditor {
         this.outputFormat = state.outputFormat;
         this.wrapBraces = state.wrapBraces;
         this.includeNegativeInPrompt = state.includeNegativeInPrompt;
+        this.nestRoles = state.nestRoles;
       } else {
         this.tags = state.tags.map((tag) => createTag(tag.value, tag));
         if (Object.hasOwn(saved, "trailingSeparator")) this.trailingSeparator = state.trailingSeparator;
@@ -1245,6 +1250,7 @@ export class PromptEditor {
             outputFormat: this.outputFormat,
             wrapBraces: this.wrapBraces,
             includeNegativeInPrompt: this.includeNegativeInPrompt,
+            nestRoles: Boolean(this.nestRoles),
           }
         : {}),
       settings: this.settings,
@@ -3925,7 +3931,7 @@ export class PromptEditor {
       this.applyPromptText(prevId);
     }
     this.activeSectionId = sectionId;
-    this.lastSelectedIndex = -1;
+    this.lastSelectedIndex = null;
     this.renderLimit = MAX_RENDERED_TAGS;
     this.rebuildSectionViews?.();
     this.promptTextarea = this.activeTagPromptTextarea || this.singlePromptTextarea;
@@ -4620,6 +4626,7 @@ export class PromptEditor {
             this.outputFormat = state.outputFormat;
             this.wrapBraces = state.wrapBraces;
             this.includeNegativeInPrompt = state.includeNegativeInPrompt;
+            this.nestRoles = state.nestRoles;
           } else {
             this.tags = state.tags.map((tag) => createTag(tag.value, tag));
             this.trailingSeparator = state.trailingSeparator;
@@ -4629,9 +4636,10 @@ export class PromptEditor {
           const parsed = parseStructuredPrompt(text, this.sections);
           this.sections = parsed.sections;
           this.activeSectionId = this.sections[0]?.id || "sec-1";
-          this.outputFormat = "structured";
+          this.outputFormat = parsed.isJson ? "json" : "structured";
+          this.nestRoles = Boolean(parsed.nestRoles);
           this.wrapBraces = parsed.wrapBraces;
-          this.includeNegativeInPrompt = parsed.sections.some((section) => section.role === "negative");
+          this.includeNegativeInPrompt = !this.nestRoles && parsed.sections.some((section) => section.role === "negative");
         } else {
           const parsed = parsePrompt(text);
           if (Array.isArray(this.sections)) {
@@ -4644,6 +4652,7 @@ export class PromptEditor {
             this.outputFormat = "tags";
             this.wrapBraces = false;
             this.includeNegativeInPrompt = false;
+            this.nestRoles = false;
           } else {
             this.tags = tagsWithoutTrailingPlaceholder(parsed);
             this.trailingSeparator = parsed.trailingSeparator;
@@ -4683,6 +4692,7 @@ export class PromptEditor {
               outputFormat: this.outputFormat,
               wrapBraces: this.wrapBraces,
               includeNegativeInPrompt: this.includeNegativeInPrompt,
+              nestRoles: Boolean(this.nestRoles),
             }
           : {}),
         settings: this.settings,

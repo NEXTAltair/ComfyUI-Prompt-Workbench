@@ -435,6 +435,77 @@ test("scheduleTagToggle flushes previous tag on rapid clicks and binds to origin
   editor.cancelPendingTagToggle();
 });
 
+function sectionEditorStub(sections, overrides = {}) {
+  const noop = () => {};
+  return Object.assign(Object.create(PromptEditor.prototype), {
+    sections,
+    activeSectionId: sections[0].id,
+    outputFormat: "tags",
+    wrapBraces: false,
+    includeNegativeInPrompt: false,
+    lastSelectedIndex: null,
+    dirtySectionIds: new Set(),
+    sectionTextareas: new Map(),
+    settings: sanitizeSettings({ autoTranslate: false }),
+    node: { properties: {}, widgets: [], graph: { setDirtyCanvas: noop } },
+    widgets: { prompt: { value: "" }, negative: { value: "" }, outputFormat: { value: "tags" } },
+    undoStack: [],
+    redoStack: [],
+    translationGeneration: 0,
+    applyCustomColors: noop,
+    applyBlacklist: noop,
+    renderTranslationControls: noop,
+    renderBulk: noop,
+    renderTags: noop,
+    rebuildControls: noop,
+    rebuildSectionViews: noop,
+    setStatus: noop,
+    ...overrides,
+  });
+}
+
+test("Shift+click right after switching sections selects only the clicked tag (#26)", () => {
+  const sec1 = createSection({ id: "sec-1", title: "A", tags: [createTag("alpha")] });
+  const sec2 = createSection({ id: "sec-2", title: "B", tags: [createTag("gamma"), createTag("delta")] });
+  const editor = sectionEditorStub([sec1, sec2]);
+
+  editor.selectIndex(0, false, false);
+  editor.selectSection("sec-2");
+  editor.selectIndex(1, true, false);
+  assert.deepEqual(sec2.tags.map((tag) => Boolean(tag.selected)), [false, true]);
+});
+
+test("nestRoles survives persist/restore, undo snapshots, and state sanitizing (#27)", () => {
+  const sections = [
+    createSection({ id: "sec-1", title: "subject", tags: [createTag("girl")] }),
+    createSection({ id: "sec-2", title: "lighting", enabled: false, tags: [createTag("rim light")] }),
+    createSection({ id: "sec-3", title: "negatives", role: "negative", tags: [createTag("lowres")] }),
+  ];
+  const editor = sectionEditorStub(sections, { outputFormat: "json", nestRoles: true });
+  const outputs = editor.currentOutputs();
+  assert.ok(JSON.parse(outputs.prompt).positive);
+  editor.persist();
+
+  const reloaded = sectionEditorStub([createSection({ id: "sec-1" })], {
+    node: { properties: editor.node.properties, widgets: [], graph: { setDirtyCanvas: () => {} } },
+    widgets: { prompt: { value: outputs.prompt }, negative: { value: outputs.negative }, outputFormat: { value: "json" } },
+  });
+  reloaded.restore();
+  assert.equal(reloaded.nestRoles, true);
+  assert.deepEqual(
+    reloaded.sections.map((section) => [section.title, section.enabled]),
+    [["subject", true], ["lighting", false], ["negatives", true]],
+  );
+
+  const snapshot = editor.snapshot();
+  editor.nestRoles = false;
+  editor.restoreSnapshot(snapshot);
+  assert.equal(editor.nestRoles, true);
+
+  assert.equal(sanitizeEditorState({ version: 1 }).nestRoles, false);
+  assert.equal(sanitizeEditorState({ version: 1, nestRoles: true }).nestRoles, true);
+});
+
 test("reorderSection moves sections before or after a target with undo support", () => {
   const noop = () => {};
   const sec1 = createSection({ id: "sec-1", title: "First", tags: [createTag("a")] });

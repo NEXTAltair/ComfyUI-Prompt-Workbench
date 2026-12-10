@@ -272,6 +272,7 @@ export function sanitizeEditorState(input = {}) {
     outputFormat: ["structured", "json"].includes(state.outputFormat) ? state.outputFormat : "tags",
     wrapBraces: Boolean(state.wrapBraces),
     includeNegativeInPrompt: Boolean(state.includeNegativeInPrompt),
+    nestRoles: Boolean(state.nestRoles),
     settings: sanitizeSettings(state.settings),
   };
 }
