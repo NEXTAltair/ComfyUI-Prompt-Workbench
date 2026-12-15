@@ -191,11 +191,18 @@ def _set_nested_json_value(root, raw_key, value, fallback_suffix=1):
     cursor[key] = value
 
 
-def _merge_dynamic_section_payload(sections_payload, dynamic_inputs, output_format="tags"):
+def _load_sections_payload(sections_payload):
+    """Accept the payload as an object or as the legacy JSON string."""
+    if isinstance(sections_payload, dict):
+        return sections_payload
     try:
-        payload = json.loads(sections_payload) if sections_payload else None
-    except (TypeError, ValueError, json.JSONDecodeError):
+        return json.loads(sections_payload) if sections_payload else None
+    except (TypeError, ValueError):
         return None
+
+
+def _merge_dynamic_section_payload(sections_payload, dynamic_inputs, output_format="tags"):
+    payload = _load_sections_payload(sections_payload)
     if not isinstance(payload, dict) or not isinstance(payload.get("sections"), list):
         return None
 
@@ -324,10 +331,7 @@ class PromptWorkbenchFork:
                         ["tags", "structured", "json"],
                         {"default": "tags"},
                     ),
-                    "sections_payload": (
-                        "STRING",
-                        {"default": "", "multiline": False},
-                    ),
+                    "sections_payload": ("PW_SECTIONS", {}),
                 }
             ),
         }
@@ -338,7 +342,7 @@ class PromptWorkbenchFork:
     CATEGORY = "prompt/Prompt Workbench"
     DESCRIPTION = "Edit structured tags or multi-section prompts and pass STRING outputs."
 
-    def emit_prompt(self, prompt="", negative="", output_format="tags", sections_payload="", **kwargs):
+    def emit_prompt(self, prompt="", negative="", output_format="tags", sections_payload=None, **kwargs):
         dynamic_inputs = {
             str(key): str(val)
             for key, val in kwargs.items()
@@ -347,24 +351,20 @@ class PromptWorkbenchFork:
         has_section_outputs = False
         has_pos_prose = False
         has_neg_prose = False
-        if sections_payload:
-            try:
-                parsed_payload = json.loads(sections_payload)
-                if isinstance(parsed_payload, dict) and isinstance(parsed_payload.get("sections"), list):
-                    for sec in parsed_payload["sections"]:
-                        if not isinstance(sec, dict):
-                            continue
-                        if bool(sec.get("socket_output")):
-                            has_section_outputs = True
-                        if _coerce_enabled(sec.get("enabled"), default=True) and sec.get("mode") == "prose":
-                            if sec.get("role") == "negative":
-                                has_neg_prose = True
-                                if bool(parsed_payload.get("include_negative_in_prompt")):
-                                    has_pos_prose = True
-                            else:
-                                has_pos_prose = True
-            except (TypeError, ValueError, json.JSONDecodeError):
-                has_section_outputs = False
+        parsed_payload = _load_sections_payload(sections_payload)
+        if isinstance(parsed_payload, dict) and isinstance(parsed_payload.get("sections"), list):
+            for sec in parsed_payload["sections"]:
+                if not isinstance(sec, dict):
+                    continue
+                if bool(sec.get("socket_output")):
+                    has_section_outputs = True
+                if _coerce_enabled(sec.get("enabled"), default=True) and sec.get("mode") == "prose":
+                    if sec.get("role") == "negative":
+                        has_neg_prose = True
+                        if bool(parsed_payload.get("include_negative_in_prompt")):
+                            has_pos_prose = True
+                    else:
+                        has_pos_prose = True
         if dynamic_inputs or has_section_outputs:
             merged = _merge_dynamic_section_payload(sections_payload, dynamic_inputs, output_format=output_format)
             if merged is not None:

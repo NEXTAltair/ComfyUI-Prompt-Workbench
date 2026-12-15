@@ -1436,7 +1436,7 @@ export class PromptEditor {
   }
 
   buildSectionsPayload() {
-    if (!Array.isArray(this.sections)) return "";
+    if (!Array.isArray(this.sections)) return null;
     const socketNames = this.sectionSocketNames();
     const outputLanguage = this.settings?.outputLanguage || "en";
     const replaceUnderscores = Boolean(this.settings?.replaceUnderscoresForOutput);
@@ -1444,44 +1444,43 @@ export class PromptEditor {
     const outputOrder = Array.isArray(this.node?.outputs)
       ? this.node.outputs.slice(2).map((output) => output?._paioSectionOutId).filter(Boolean)
       : [];
-    return JSON.stringify({
-      version: 1,
-      wrap_braces: Boolean(this.wrapBraces),
-      include_negative_in_prompt: Boolean(this.includeNegativeInPrompt),
-      nest_roles: Boolean(this.nestRoles),
-      output_order: outputOrder,
-      sections: this.sections.map((section) => {
-        let text = "";
-        if (section.mode === "prose") {
-          const translated = section.translation && section.translatedTo === outputLanguage
-            ? section.translation
-            : section.proseText;
-          text = String(translated || "").trim();
-        } else if (structuredMode) {
-          text = serializeStructuredSectionBody(section.tags || [], outputLanguage, {
-            replaceUnderscores,
-            trailingSeparator: false,
-          });
-        } else {
-          text = outputPrompt(section.tags || [], outputLanguage, {
-            trailingSeparator: false,
-            stripLineBreaks: true,
-            replaceUnderscores,
-          });
-        }
-        return {
-          id: section.id,
-          title: section.title || "",
-          socket_name: socketNames.get(section.id) || section.title || section.id,
-          socket_input: Boolean(section.socketInput),
-          socket_output: Boolean(section.socketOutput),
-          role: section.role === "negative" ? "negative" : "positive",
-          mode: section.mode === "prose" ? "prose" : "tags",
-          enabled: section.enabled !== false,
-          text,
-        };
-      }),
+    const payload = { version: 1 };
+    if (this.wrapBraces) payload.wrap_braces = true;
+    if (this.includeNegativeInPrompt) payload.include_negative_in_prompt = true;
+    if (this.nestRoles) payload.nest_roles = true;
+    if (outputOrder.length) payload.output_order = outputOrder;
+    payload.sections = this.sections.map((section) => {
+      let text = "";
+      if (section.mode === "prose") {
+        const translated = section.translation && section.translatedTo === outputLanguage
+          ? section.translation
+          : section.proseText;
+        text = String(translated || "").trim();
+      } else if (structuredMode) {
+        text = serializeStructuredSectionBody(section.tags || [], outputLanguage, {
+          replaceUnderscores,
+          trailingSeparator: false,
+        });
+      } else {
+        text = outputPrompt(section.tags || [], outputLanguage, {
+          trailingSeparator: false,
+          stripLineBreaks: true,
+          replaceUnderscores,
+        });
+      }
+      // Defaults are omitted; the backend fills them in.
+      const entry = { id: section.id, title: section.title || "" };
+      const socketName = socketNames.get(section.id) || section.title || section.id;
+      if (socketName !== entry.title) entry.socket_name = socketName;
+      if (section.socketInput) entry.socket_input = true;
+      if (section.socketOutput) entry.socket_output = true;
+      if (section.role === "negative") entry.role = "negative";
+      if (section.mode === "prose") entry.mode = "prose";
+      if (section.enabled === false) entry.enabled = false;
+      entry.text = text;
+      return entry;
     });
+    return payload;
   }
 
   syncToWidgets() {
@@ -1507,7 +1506,7 @@ export class PromptEditor {
     const payloadWidget = this.findWidget("sections_payload");
     if (payloadWidget && Array.isArray(this.sections)) {
       const nextPayload = this.buildSectionsPayload();
-      if (payloadWidget.value !== nextPayload) {
+      if (JSON.stringify(payloadWidget.value) !== JSON.stringify(nextPayload)) {
         payloadWidget.value = nextPayload;
         payloadWidget.callback?.(nextPayload, this.node, payloadWidget);
       }

@@ -12,6 +12,27 @@ from nodes import (
 
 
 class TestPromptWorkbenchNode(unittest.TestCase):
+    def test_fork_accepts_object_payload_with_omitted_defaults(self):
+        payload = {
+            "version": 1,
+            "sections": [
+                {"id": "sec-1", "title": "Subject", "text": "1girl"},
+                {"id": "sec-2", "title": "Trigger", "socket_output": True, "text": "base_word"},
+                {"id": "sec-3", "title": "Off", "enabled": False, "text": "skip_me"},
+                {"id": "sec-4", "title": "Neg", "role": "negative", "text": "lowres"},
+            ],
+        }
+        prompt, negative, trigger_out = PromptWorkbenchFork().emit_prompt(
+            prompt="1girl, base_word,",
+            negative="lowres,",
+            output_format="tags",
+            sections_payload=payload,
+            Trigger="lora_trigger",
+        )
+        self.assertEqual(prompt, "1girl, base_word, lora_trigger,")
+        self.assertEqual(negative, "lowres,")
+        self.assertEqual(trigger_out, "base_word, lora_trigger")
+
     def test_upstream_and_fork_nodes_are_registered(self):
         self.assertIs(NODE_CLASS_MAPPINGS["PromptWorkbench"], PromptWorkbench)
         self.assertIs(NODE_CLASS_MAPPINGS["PromptWorkbenchFork"], PromptWorkbenchFork)
